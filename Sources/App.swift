@@ -32,18 +32,6 @@ extension Data {
     }
 }
 
-struct LingboFrame {
-    static func build(command: UInt8, payload: [UInt8]) -> Data {
-        var frame = Data([0xAA, 0x55, UInt8(payload.count + 1), command])
-        frame.append(contentsOf: payload)
-        let checksum = frame.dropFirst(2).reduce(UInt8(0)) { partial, byte in
-            partial &+ byte
-        }
-        frame.append(checksum)
-        return frame
-    }
-}
-
 struct BLEDevice: Identifiable {
     let id: UUID
     let name: String
@@ -62,6 +50,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var connectedPeripheral: CBPeripheral?
     private var writeCharacteristic: CBCharacteristic?
     private var notifyCharacteristic: CBCharacteristic?
+
+    private let ninebotWriteUUID = "6E400002-0000-0000-006E-696E65626F74"
+    private let ninebotNotifyUUID = "6E400003-0000-0000-006E-696E65626F74"
 
     override init() {
         super.init()
@@ -185,20 +176,29 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
 
         for characteristic in service.characteristics ?? [] {
-            let properties = characteristic.properties
+            let uuid = characteristic.uuid.uuidString.uppercased()
+            let props = characteristic.properties
 
-            if properties.contains(.write) || properties.contains(.writeWithoutResponse) {
-                writableCount += 1
-                if writeCharacteristic == nil {
-                    writeCharacteristic = characteristic
-                }
-                log("可写特征: \(characteristic.uuid.uuidString)")
+            if uuid == ninebotWriteUUID {
+                writeCharacteristic = characteristic
+                log("锁定九号写特征: \(uuid)")
+            } else if writeCharacteristic == nil &&
+                        (props.contains(.write) || props.contains(.writeWithoutResponse)) {
+                writeCharacteristic = characteristic
+                log("备用可写特征: \(uuid)")
             }
 
-            if properties.contains(.notify) {
+            if uuid == ninebotNotifyUUID {
                 notifyCharacteristic = characteristic
                 peripheral.setNotifyValue(true, for: characteristic)
-                log("订阅通知: \(characteristic.uuid.uuidString)")
+                log("锁定九号通知特征: \(uuid)")
+            } else if props.contains(.notify) && uuid.contains("AE02") {
+                peripheral.setNotifyValue(true, for: characteristic)
+                log("遥测通知: \(uuid)")
+            }
+
+            if props.contains(.write) || props.contains(.writeWithoutResponse) {
+                writableCount += 1
             }
         }
     }
@@ -212,8 +212,13 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             log("通知错误: \(error.localizedDescription)")
             return
         }
-        if let data = characteristic.value {
-            log("收到 \(characteristic.uuid.uuidString): \(data.hexString)")
+        guard let data = characteristic.value else { return }
+
+        let uuid = characteristic.uuid.uuidString.uppercased()
+        if uuid == ninebotNotifyUUID {
+            log("主通道收到: \(data.hexString)")
+        } else {
+            log("遥测/其他 \(uuid): \(data.hexString)")
         }
     }
 
@@ -235,7 +240,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             characteristic.properties.contains(.write) ? .withResponse : .withoutResponse
 
         peripheral.writeValue(data, for: characteristic, type: type)
-        log("发送: \(data.hexString)")
+        log("发送到 \(characteristic.uuid.uuidString): \(data.hexString)")
     }
 
     func sendKnownSpeedHex() {
@@ -333,7 +338,7 @@ struct ContentView: View {
                         .buttonStyle(.bordered)
                     }
 
-                    Text("注意：私有调参帧需抓包确认后再写入。")
+                    Text("当前版本已锁定九号主通道；原厂车仍需 Enc2 认证后指令才会生效。")
                         .font(.caption2)
                         .foregroundColor(.orange)
                 }
