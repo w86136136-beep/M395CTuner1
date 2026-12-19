@@ -1,13 +1,13 @@
-name: Build unsigned IPA
+name: Build iOS IPA
 
 on:
-  push:
   workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
   build:
-    runs-on: macos-15
-
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -15,28 +15,26 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Generate Xcode project
+      - name: Generate Xcode Project
         run: xcodegen generate
 
-      - name: Archive
+      - name: Build Unsigned App
         run: |
-          xcodebuild archive \
+          xcodebuild \
             -project M395CTuner.xcodeproj \
             -scheme M395CTuner \
-            -configuration Release \
             -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/M395CTuner.xcarchive \
+            -configuration Release \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM=""
+            build
 
       - name: Package IPA
         run: |
-          rm -rf Payload M395CTuner-unsigned.ipa
           mkdir -p Payload
-          cp -R build/M395CTuner.xcarchive/Products/Applications/M395CTuner.app Payload/
+          cp -R build/Build/Products/Release-iphoneos/M395CTuner.app Payload/
           zip -r M395CTuner-unsigned.ipa Payload
 
       - name: Upload IPA
