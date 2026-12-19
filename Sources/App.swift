@@ -1,62 +1,79 @@
 import SwiftUI
-import Foundation
 import CoreBluetooth
-import Combine
+import Foundation
 
-extension Data {
-    init?(hexString: String) {
-        let clean = hexString
-            .replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: "\n", with: "")
-            .replacingOccurrences(of: "\r", with: "")
-            .uppercased()
-
-        guard clean.count % 2 == 0 else { return nil }
-
-        var data = Data()
-        var index = clean.startIndex
-
-        while index < clean.endIndex {
-            let next = clean.index(index, offsetBy: 2)
-            let byteString = String(clean[index..<next])
-            guard let byte = UInt8(byteString, radix: 16) else { return nil }
-            data.append(byte)
-            index = next
-        }
-
-        self = data
-    }
-
-    var hexString: String {
-        map { String(format: "%02X", $0) }.joined()
-    }
+struct Preset: Identifiable {
+    let id = UUID()
+    let label: String
+    let param: UInt8
 }
 
-struct BLEDevice: Identifiable {
+struct DiscoveredDevice: Identifiable {
     let id: UUID
-    let name: String
-    let rssi: Int
     let peripheral: CBPeripheral
+    var name: String
+    var rssi: Int
 }
 
-final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
-    @Published var devices: [BLEDevice] = []
-    @Published var isScanning: Bool = false
-    @Published var connectedName: String = "未连接"
+struct WriteCharInfo: Identifiable {
+    let id: String
+    let characteristic: CBCharacteristic
+    let serviceUUID: String
+    let charUUID: String
+    let canWriteWithResponse: Bool
+    let canWriteWithoutResponse: Bool
+}
+
+final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    @Published var isScanning = false
+    @Published var isConnected = false
+    @Published var devices: [DiscoveredDevice] = []
+    @Published var writeChars: [WriteCharInfo] = []
+    @Published var selectedCharID: String?
+    @Published var useWithoutResponse = true
     @Published var logs: [String] = []
-    @Published var writableCount: Int = 0
 
     private var central: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
-    private var writeCharacteristic: CBCharacteristic?
-    private var notifyCharacteristic: CBCharacteristic?
+    private var scanTimer: Timer?
 
-    private let ninebotWriteUUID = "6E400002-0000-0000-006E-696E65626F74"
-    private let ninebotNotifyUUID = "6E400003-0000-0000-006E-696E65626F74"
+    static let prefix: [UInt8] = [
+        0x6A, 0xA5, 0x00, 0x70, 0x57,
+        0x45, 0x77, 0x66, 0x5E, 0x03
+    ]
+    static let suffix: [UInt8] = [0x39]
+
+    static let presets: [Preset] = [
+        Preset(label: "40A", param: 0x09),
+        Preset(label: "45A", param: 0x0A),
+        Preset(label: "50A", param: 0x01),
+        Preset(label: "60A", param: 0x02),
+        Preset(label: "70A", param: 0x03),
+        Preset(label: "80A", param: 0x04),
+        Preset(label: "90A", param: 0x05),
+        Preset(label: "100A", param: 0x06),
+        Preset(label: "110A", param: 0x07),
+        Preset(label: "120A", param: 0x08),
+        Preset(label: "出厂默认", param: 0x0F)
+    ]
 
     override init() {
         super.init()
-        central = CBCentralManager(delegate: self, queue: nil)
+        central = CBCentralManager(delegate: self, queue: .main)
+    }
+
+    func log(_ msg: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        logs.insert("[\(f.string(from: Date()))] \(msg)", at: 0)
+    }
+
+    func hexString(_ data: Data) -> String {
+        data.map { String(format: "%02X", $0) }.joined()
+    }
+
+    func buildCommand(param: UInt8) -> Data {
+        Data(Self.prefix + [param] + Self.suffix)
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -64,11 +81,9 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         case .poweredOn:
             log("蓝牙已就绪")
         case .poweredOff:
-            log("蓝牙未开启")
+            log("蓝牙未开启，请打开系统蓝牙")
         case .unauthorized:
-            log("蓝牙权限未授权")
-        case .unsupported:
-            log("设备不支持 BLE")
+            log("未授权蓝牙，请到设置允许")
         default:
             log("蓝牙状态: \(central.state.rawValue)")
         }
@@ -76,35 +91,40 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     func startScan() {
         guard central.state == .poweredOn else {
-            log("蓝牙未就绪，无法扫描")
+            log("蓝牙不可用")
             return
         }
         devices.removeAll()
-        central.scanForPeripherals(
-            withServices: nil,
-            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
-        )
         isScanning = true
-        log("开始扫描")
+        log("开始扫描 10 秒...")
+        central.scanForPeripherals(withServices: nil, options: [
+            CBCentralManagerScanOptionAllowDuplicatesKey: false
+        ])
+
+        scanTimer?.invalidate()
+        scanTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+            self?.stopScan()
+        }
     }
 
     func stopScan() {
         central.stopScan()
         isScanning = false
-        log("停止扫描")
+        log("扫描结束")
     }
 
-    func connect(_ device: BLEDevice) {
+    func connect(_ device: DiscoveredDevice) {
         stopScan()
         connectedPeripheral = device.peripheral
         device.peripheral.delegate = self
+        log("正在连接: \(device.name)")
         central.connect(device.peripheral, options: nil)
-        log("连接中: \(device.name)")
     }
 
     func disconnect() {
-        guard let peripheral = connectedPeripheral else { return }
-        central.cancelPeripheralConnection(peripheral)
+        if let p = connectedPeripheral {
+            central.cancelPeripheralConnection(p)
+        }
     }
 
     func centralManager(
@@ -113,33 +133,33 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
-        let advName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
-        let name = peripheral.name ?? advName ?? "未知设备"
+        guard peripheral.identifier != connectedPeripheral?.identifier else { return }
 
-        if !devices.contains(where: { $0.id == peripheral.identifier }) {
+        let advName = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? ""
+        let name = peripheral.name ?? advName
+        let rssi = RSSI.intValue
+
+        if let idx = devices.firstIndex(where: { $0.id == peripheral.identifier }) {
+            devices[idx].rssi = rssi
+            if devices[idx].name.isEmpty { devices[idx].name = name }
+        } else {
             devices.append(
-                BLEDevice(
+                DiscoveredDevice(
                     id: peripheral.identifier,
+                    peripheral: peripheral,
                     name: name,
-                    rssi: RSSI.intValue,
-                    peripheral: peripheral
+                    rssi: rssi
                 )
             )
         }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        connectedName = peripheral.name ?? "已连接"
-        log("已连接: \(connectedName)")
+        isConnected = true
+        writeChars.removeAll()
+        selectedCharID = nil
+        log("已连接: \(peripheral.name ?? peripheral.identifier.uuidString)")
         peripheral.discoverServices(nil)
-    }
-
-    func centralManager(
-        _ central: CBCentralManager,
-        didFailToConnect peripheral: CBPeripheral,
-        error: Error?
-    ) {
-        log("连接失败: \(error?.localizedDescription ?? "未知错误")")
     }
 
     func centralManager(
@@ -147,20 +167,20 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         didDisconnectPeripheral peripheral: CBPeripheral,
         error: Error?
     ) {
-        connectedName = "未连接"
-        writeCharacteristic = nil
-        notifyCharacteristic = nil
-        writableCount = 0
-        log("已断开: \(error?.localizedDescription ?? "正常断开")")
+        isConnected = false
+        connectedPeripheral = nil
+        writeChars.removeAll()
+        selectedCharID = nil
+        log("已断开连接")
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        if let error {
-            log("发现服务失败: \(error.localizedDescription)")
+        if let error = error {
+            log("服务发现失败: \(error.localizedDescription)")
             return
         }
-        for service in peripheral.services ?? [] {
-            log("服务: \(service.uuid.uuidString)")
+        peripheral.services?.forEach { service in
+            log("Service: \(service.uuid.uuidString)")
             peripheral.discoverCharacteristics(nil, for: service)
         }
     }
@@ -170,35 +190,33 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         didDiscoverCharacteristicsFor service: CBService,
         error: Error?
     ) {
-        if let error {
-            log("发现特征失败: \(error.localizedDescription)")
+        if let error = error {
+            log("特征发现失败: \(error.localizedDescription)")
             return
         }
+        guard let chars = service.characteristics else { return }
 
-        for characteristic in service.characteristics ?? [] {
-            let uuid = characteristic.uuid.uuidString.uppercased()
-            let props = characteristic.properties
-
-            if uuid == ninebotWriteUUID {
-                writeCharacteristic = characteristic
-                log("锁定九号写特征: \(uuid)")
-            } else if writeCharacteristic == nil &&
-                        (props.contains(.write) || props.contains(.writeWithoutResponse)) {
-                writeCharacteristic = characteristic
-                log("备用可写特征: \(uuid)")
+        for c in chars {
+            let canWrite = c.properties.contains(.write) || c.properties.contains(.writeWithoutResponse)
+            if canWrite {
+                let info = WriteCharInfo(
+                    id: "\(service.uuid.uuidString)-\(c.uuid.uuidString)-\(writeChars.count)",
+                    characteristic: c,
+                    serviceUUID: service.uuid.uuidString,
+                    charUUID: c.uuid.uuidString,
+                    canWriteWithResponse: c.properties.contains(.write),
+                    canWriteWithoutResponse: c.properties.contains(.writeWithoutResponse)
+                )
+                writeChars.append(info)
+                if selectedCharID == nil {
+                    selectedCharID = info.id
+                }
+                log("可写特征: \(c.uuid.uuidString)")
             }
 
-            if uuid == ninebotNotifyUUID {
-                notifyCharacteristic = characteristic
-                peripheral.setNotifyValue(true, for: characteristic)
-                log("锁定九号通知特征: \(uuid)")
-            } else if props.contains(.notify) && uuid.contains("AE02") {
-                peripheral.setNotifyValue(true, for: characteristic)
-                log("遥测通知: \(uuid)")
-            }
-
-            if props.contains(.write) || props.contains(.writeWithoutResponse) {
-                writableCount += 1
+            if c.properties.contains(.notify) || c.properties.contains(.indicate) {
+                peripheral.setNotifyValue(true, for: c)
+                log("已开启通知: \(c.uuid.uuidString)")
             }
         }
     }
@@ -208,157 +226,151 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
-        if let error {
-            log("通知错误: \(error.localizedDescription)")
-            return
+        if let value = characteristic.value {
+            log("RX \(characteristic.uuid.uuidString): \(hexString(value))")
         }
-        guard let data = characteristic.value else { return }
+    }
 
-        let uuid = characteristic.uuid.uuidString.uppercased()
-        if uuid == ninebotNotifyUUID {
-            log("主通道收到: \(data.hexString)")
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didWriteValueFor characteristic: CBCharacteristic,
+        error: Error?
+    ) {
+        if let error = error {
+            log("写入失败: \(error.localizedDescription)")
         } else {
-            log("遥测/其他 \(uuid): \(data.hexString)")
+            log("写入应答成功")
         }
     }
 
-    func sendHex(_ hex: String) {
-        guard let peripheral = connectedPeripheral else {
-            log("未连接")
-            return
-        }
-        guard let characteristic = writeCharacteristic else {
-            log("没有可用可写特征")
-            return
-        }
-        guard let data = Data(hexString: hex) else {
-            log("HEX 格式错误")
+    func sendPreset(label: String, param: UInt8) {
+        guard let peripheral = connectedPeripheral,
+              let selectedID = selectedCharID,
+              let info = writeChars.first(where: { $0.id == selectedID }) else {
+            log("请先连接并选择可写特征")
             return
         }
 
+        let data = buildCommand(param: param)
         let type: CBCharacteristicWriteType =
-            characteristic.properties.contains(.write) ? .withResponse : .withoutResponse
+            (useWithoutResponse && info.canWriteWithoutResponse) ? .withoutResponse : .withResponse
 
-        peripheral.writeValue(data, for: characteristic, type: type)
-        log("发送到 \(characteristic.uuid.uuidString): \(data.hexString)")
-    }
-
-    func sendKnownSpeedHex() {
-        sendHex("5AA5007057457776656E467A39")
-    }
-
-    private func log(_ message: String) {
-        let line = "[\(Self.timeString())] \(message)"
-        DispatchQueue.main.async {
-            self.logs.insert(line, at: 0)
-            if self.logs.count > 500 {
-                self.logs.removeLast(self.logs.count - 500)
-            }
-        }
-    }
-
-    private static func timeString() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter.string(from: Date())
+        peripheral.writeValue(data, for: info.characteristic, type: type)
+        log("TX [\(label)] \(hexString(data)) \(type == .withoutResponse ? "无应答" : "带应答")")
     }
 }
 
 struct ContentView: View {
-    @StateObject private var ble = BLEManager()
-    @State private var customHex = "5AA5007057457776656E467A39"
+    @StateObject private var ble = BluetoothManager()
+    @State private var pending: Preset?
 
     var body: some View {
         NavigationView {
-            VStack(spacing: 10) {
-                HStack {
-                    Button(ble.isScanning ? "停止扫描" : "开始扫描") {
-                        if ble.isScanning {
-                            ble.stopScan()
-                        } else {
+            List {
+                Section(header: Text("连接")) {
+                    HStack {
+                        Button(ble.isScanning ? "扫描中..." : "扫描蓝牙") {
                             ble.startScan()
                         }
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Spacer()
-
-                    Text(ble.connectedName)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-
-                    if ble.connectedName != "未连接" {
-                        Button("断开") {
-                            ble.disconnect()
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-                .padding(.horizontal)
-
-                List(ble.devices) { device in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(device.name)
-                            Text(device.id.uuidString)
-                                .font(.caption2)
-                                .foregroundColor(.gray)
-                        }
-                        Spacer()
-                        Text("\(device.rssi) dBm")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Button("连接") {
-                            ble.connect(device)
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-                .frame(height: 220)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("HEX 指令")
-                        .font(.headline)
-
-                    TextField("HEX", text: $customHex)
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.characters)
-                        .font(.system(.footnote, design: .monospaced))
-
-                    HStack {
-                        Button("发送已知解速码") {
-                            ble.sendKnownSpeedHex()
-                        }
                         .buttonStyle(.borderedProminent)
+                        .disabled(ble.isScanning)
 
-                        Button("发送自定义 HEX") {
-                            ble.sendHex(customHex)
+                        Spacer()
+
+                        if ble.isConnected {
+                            Button("断开") {
+                                ble.disconnect()
+                            }
+                            .foregroundColor(.red)
                         }
-                        .buttonStyle(.bordered)
                     }
 
-                    Text("当前版本已锁定九号主通道；原厂车仍需 Enc2 认证后指令才会生效。")
-                        .font(.caption2)
-                        .foregroundColor(.orange)
+                    Toggle("无应答写入 (Without Response)", isOn: $ble.useWithoutResponse)
+
+                    Text(ble.isConnected ? "状态：已连接" : "状态：未连接")
+                        .foregroundColor(ble.isConnected ? .green : .secondary)
                 }
-                .padding(.horizontal)
 
-                Divider()
-
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(ble.logs, id: \.self) { line in
-                            Text(line)
-                                .font(.system(.caption2, design: .monospaced))
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                if !ble.isConnected && !ble.devices.isEmpty {
+                    Section(header: Text("附近设备")) {
+                        ForEach(ble.devices) { d in
+                            Button {
+                                ble.connect(d)
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(d.name.isEmpty ? d.id.uuidString : d.name)
+                                        .font(.headline)
+                                        .foregroundColor(.primary)
+                                    Text("\(d.id.uuidString)  RSSI \(d.rssi)")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
                         }
                     }
-                    .padding(.horizontal)
+                }
+
+                if ble.isConnected && !ble.writeChars.isEmpty {
+                    Section(header: Text("写入特征")) {
+                        Picker("选择特征", selection: $ble.selectedCharID) {
+                            ForEach(ble.writeChars) { c in
+                                Text(c.charUUID).tag(Optional(c.id))
+                            }
+                        }
+                    }
+                }
+
+                if ble.isConnected {
+                    Section(header: Text("72V 电压平台 · 限制电流")) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 88))], spacing: 10) {
+                            ForEach(BluetoothManager.presets) { p in
+                                Button(p.label) {
+                                    pending = p
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(buttonColor(p.label))
+                                .foregroundColor(.white)
+                                .cornerRadius(8)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                Section(header: Text("日志")) {
+                    if ble.logs.isEmpty {
+                        Text("暂无日志").foregroundColor(.secondary)
+                    } else {
+                        ForEach(Array(ble.logs.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundColor(.green)
+                        }
+                    }
                 }
             }
             .navigationTitle("M395C Tuner")
+            .alert(item: $pending) { p in
+                Alert(
+                    title: Text("确认发送"),
+                    message: Text(
+                        "档位：\(p.label)\n指令：\(ble.hexString(ble.buildCommand(param: p.param)))\n\n请确认车辆支持该参数。"
+                    ),
+                    primaryButton: .default(Text("发送")) {
+                        ble.sendPreset(label: p.label, param: p.param)
+                    },
+                    secondaryButton: .cancel(Text("取消"))
+                )
+            }
         }
+        .navigationViewStyle(.stack)
+    }
+
+    private func buttonColor(_ label: String) -> Color {
+        if label == "出厂默认" { return .gray }
+        if label == "110A" || label == "120A" { return .red }
+        return .blue
     }
 }
 
