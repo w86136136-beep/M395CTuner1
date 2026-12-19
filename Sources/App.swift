@@ -137,12 +137,14 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
     private var connectedPeripheral: CBPeripheral?
     private var scanTimer: Timer?
 
-    // 前9字节固定，后面跟：平台字节 + 电流参数字节 + 39
     static let prefix: [UInt8] = [
         0x6A, 0xA5, 0x00, 0x70, 0x57,
         0x45, 0x77, 0x66, 0x5E
     ]
     static let suffix: [UInt8] = [0x39]
+
+    // 只保留 CFMOTO / ZEEHO 前缀的设备
+    private let allowedPrefixes = ["CFMOTO", "ZEEHO"]
 
     override init() {
         super.init()
@@ -194,7 +196,7 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
         devices.removeAll()
         isScanning = true
         statusText = "扫描中"
-        log("开始扫描周围设备...")
+        log("开始扫描（仅显示 CFMOTO / ZEEHO）...")
         central.scanForPeripherals(withServices: nil, options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false
         ])
@@ -236,7 +238,15 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
         guard peripheral.identifier != connectedPeripheral?.identifier else { return }
 
         let advName = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? ""
-        let name = peripheral.name ?? advName
+        let pName = peripheral.name ?? ""
+        let name = !pName.isEmpty ? pName : advName
+        let upperName = name.uppercased()
+
+        // 过滤：只保留 CFMOTO / ZEEHO 开头
+        guard allowedPrefixes.contains(where: { upperName.hasPrefix($0) }) else {
+            return
+        }
+
         let rssi = RSSI.intValue
 
         if let idx = devices.firstIndex(where: { $0.id == peripheral.identifier }) {
@@ -251,6 +261,7 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
                     rssi: rssi
                 )
             )
+            log("发现设备: \(name)  RSSI \(rssi)")
         }
     }
 
@@ -483,7 +494,7 @@ struct TuneView: View {
                         .font(.system(size: 28, weight: .black, design: .rounded))
                         .foregroundColor(.white)
                 }
-                Text("多电压平台 · 蓝牙智能调参")
+                Text("CFMOTO / ZEEHO · 蓝牙智能调参")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.48))
             }
@@ -558,7 +569,7 @@ struct TuneView: View {
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: ble.isScanning ? "dot.radiowaves.left.and.right" : "magnifyingglass")
-                        Text(ble.isScanning ? "正在扫描..." : "扫描连接")
+                        Text(ble.isScanning ? "正在扫描..." : "扫描 CFMOTO / ZEEHO")
                             .fontWeight(.semibold)
                     }
                     .frame(maxWidth: .infinity)
@@ -617,7 +628,7 @@ struct TuneView: View {
         if !ble.isConnected && showDevices {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("附近设备")
+                    Text("附近设备（仅 CFMOTO / ZEEHO）")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(.white.opacity(0.75))
                     Spacer()
@@ -627,7 +638,7 @@ struct TuneView: View {
                 }
 
                 if ble.devices.isEmpty {
-                    Text("未发现设备，请靠近车辆后重新扫描")
+                    Text("正在搜索 CFMOTO / ZEEHO 设备，请靠近车辆后稍等...")
                         .font(.footnote)
                         .foregroundColor(.white.opacity(0.45))
                         .padding(.vertical, 8)
@@ -640,7 +651,7 @@ struct TuneView: View {
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(d.name.isEmpty ? "未知设备" : d.name)
+                                        Text(d.name)
                                             .font(.system(size: 15, weight: .semibold))
                                             .foregroundColor(.white)
                                         Text(d.id.uuidString)
@@ -846,7 +857,6 @@ struct SettingsView: View {
                         .foregroundColor(.white)
                         .padding(.top, 6)
 
-                    // 蓝牙参数
                     VStack(alignment: .leading, spacing: 12) {
                         Label("蓝牙连接参数", systemImage: "antenna.radiowaves.left.and.right")
                             .font(.system(size: 14, weight: .bold))
@@ -887,7 +897,6 @@ struct SettingsView: View {
                     .background(RoundedRectangle(cornerRadius: 18).fill(Theme.card))
                     .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.cardBorder, lineWidth: 1))
 
-                    // 日志
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Label("运行日志", systemImage: "terminal.fill")
@@ -928,13 +937,12 @@ struct SettingsView: View {
                     .background(RoundedRectangle(cornerRadius: 18).fill(Theme.card))
                     .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.cardBorder, lineWidth: 1))
 
-                    // 说明
                     VStack(alignment: .leading, spacing: 8) {
                         Label("平台与指令说明", systemImage: "info.circle.fill")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(.white.opacity(0.75))
 
-                        Text("支持 48V / 60V / 72V 三个电压平台，每个平台包含 50A～120A 及出厂默认状态。\n\n指令结构：固定前缀 6AA5007057457776656E + 平台字节（01/02/03）+ 电流参数字节 + 固定尾 39。\n\n110A / 120A 在资料中无表显车速数据，界面显示为“表显 —”。")
+                        Text("仅显示 CFMOTO / ZEEHO 前缀的蓝牙设备。\n支持 48V / 60V / 72V 三个电压平台，每个平台包含 50A～120A 及出厂默认状态。\n\n指令结构：固定前缀 6AA5007057457776656E + 平台字节（01/02/03）+ 电流参数字节 + 固定尾 39。")
                             .font(.caption2)
                             .foregroundColor(.white.opacity(0.48))
                             .lineSpacing(3)
