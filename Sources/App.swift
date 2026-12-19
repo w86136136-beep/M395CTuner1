@@ -2,12 +2,100 @@ import SwiftUI
 import CoreBluetooth
 import Foundation
 
-struct Preset: Identifiable {
-    let id = UUID()
+// MARK: - 数据模型
+struct CurrentPreset: Identifiable {
     let amp: Int
+    let speed: String
     let param: UInt8
-    var title: String { amp == 0 ? "出厂默认" : "72V \(amp)A" }
-    var subtitle: String { amp == 0 ? "恢复原始参数" : "限制电流 \(amp)A" }
+
+    var id: UInt8 { param }
+    var isDefault: Bool { amp == 0 }
+    var ampText: String { isDefault ? "默认" : "\(amp)A" }
+    var detailText: String { isDefault ? "出厂默认状态" : "限制电流 \(amp)A" }
+    var speedDisplay: String {
+        speed == "—" ? "表显 —" : "表显 \(speed) km/h"
+    }
+}
+
+enum VoltagePlatform: String, CaseIterable, Identifiable {
+    case v48 = "48V"
+    case v60 = "60V"
+    case v72 = "72V"
+
+    var id: String { rawValue }
+
+    var voltage: Int {
+        switch self {
+        case .v48: return 48
+        case .v60: return 60
+        case .v72: return 72
+        }
+    }
+
+    var platformByte: UInt8 {
+        switch self {
+        case .v48: return 0x01
+        case .v60: return 0x02
+        case .v72: return 0x03
+        }
+    }
+
+    var accent: Color {
+        switch self {
+        case .v48: return Color(red: 0.12, green: 0.88, blue: 0.98)
+        case .v60: return Color(red: 0.62, green: 0.48, blue: 1.00)
+        case .v72: return Color(red: 1.00, green: 0.68, blue: 0.22)
+        }
+    }
+
+    var gradient: LinearGradient {
+        LinearGradient(
+            colors: [accent, accent.opacity(0.55)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    var presets: [CurrentPreset] {
+        switch self {
+        case .v48:
+            return [
+                CurrentPreset(amp: 50,  speed: "46", param: 0x01),
+                CurrentPreset(amp: 60,  speed: "50", param: 0x02),
+                CurrentPreset(amp: 70,  speed: "54", param: 0x03),
+                CurrentPreset(amp: 80,  speed: "56", param: 0x04),
+                CurrentPreset(amp: 90,  speed: "57", param: 0x05),
+                CurrentPreset(amp: 100, speed: "57", param: 0x06),
+                CurrentPreset(amp: 110, speed: "—",  param: 0x07),
+                CurrentPreset(amp: 120, speed: "—",  param: 0x08),
+                CurrentPreset(amp: 0,   speed: "57", param: 0x0F)
+            ]
+        case .v60:
+            return [
+                CurrentPreset(amp: 50,  speed: "58", param: 0x01),
+                CurrentPreset(amp: 60,  speed: "62", param: 0x02),
+                CurrentPreset(amp: 70,  speed: "67", param: 0x03),
+                CurrentPreset(amp: 80,  speed: "70", param: 0x04),
+                CurrentPreset(amp: 90,  speed: "71", param: 0x05),
+                CurrentPreset(amp: 100, speed: "71", param: 0x06),
+                CurrentPreset(amp: 110, speed: "—",  param: 0x07),
+                CurrentPreset(amp: 120, speed: "—",  param: 0x08),
+                CurrentPreset(amp: 0,   speed: "71", param: 0x0F)
+            ]
+        case .v72:
+            return [
+                CurrentPreset(amp: 50,  speed: "70", param: 0x01),
+                CurrentPreset(amp: 60,  speed: "75", param: 0x02),
+                CurrentPreset(amp: 70,  speed: "81", param: 0x03),
+                CurrentPreset(amp: 80,  speed: "84", param: 0x04),
+                CurrentPreset(amp: 90,  speed: "86", param: 0x05),
+                CurrentPreset(amp: 100, speed: "86", param: 0x06),
+                CurrentPreset(amp: 110, speed: "—",  param: 0x07),
+                CurrentPreset(amp: 120, speed: "—",  param: 0x08),
+                CurrentPreset(amp: 0,   speed: "86", param: 0x0F)
+            ]
+        }
+    }
 }
 
 struct DiscoveredDevice: Identifiable {
@@ -26,6 +114,13 @@ struct WriteCharInfo: Identifiable {
     let canWriteWithoutResponse: Bool
 }
 
+struct PendingCommand: Identifiable {
+    let id = UUID()
+    let platform: VoltagePlatform
+    let preset: CurrentPreset
+}
+
+// MARK: - 蓝牙管理
 final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var isScanning = false
     @Published var isConnected = false
@@ -34,32 +129,20 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
     @Published var selectedCharID: String?
     @Published var useWithoutResponse = true
     @Published var logs: [String] = []
-    @Published var currentAmpText: String = "--"
     @Published var statusText: String = "未连接"
+    @Published var currentAmpText: String = "--"
+    @Published var currentSpeedText: String = "--"
 
     private var central: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
     private var scanTimer: Timer?
 
+    // 前9字节固定，后面跟：平台字节 + 电流参数字节 + 39
     static let prefix: [UInt8] = [
         0x6A, 0xA5, 0x00, 0x70, 0x57,
-        0x45, 0x77, 0x66, 0x5E, 0x03
+        0x45, 0x77, 0x66, 0x5E
     ]
     static let suffix: [UInt8] = [0x39]
-
-    static let presets: [Preset] = [
-        Preset(amp: 40, param: 0x09),
-        Preset(amp: 45, param: 0x0A),
-        Preset(amp: 50, param: 0x01),
-        Preset(amp: 60, param: 0x02),
-        Preset(amp: 70, param: 0x03),
-        Preset(amp: 80, param: 0x04),
-        Preset(amp: 90, param: 0x05),
-        Preset(amp: 100, param: 0x06),
-        Preset(amp: 110, param: 0x07),
-        Preset(amp: 120, param: 0x08),
-        Preset(amp: 0, param: 0x0F)
-    ]
 
     override init() {
         super.init()
@@ -82,8 +165,8 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
         data.map { String(format: "%02X", $0) }.joined()
     }
 
-    func buildCommand(param: UInt8) -> Data {
-        Data(Self.prefix + [param] + Self.suffix)
+    func buildCommand(platform: VoltagePlatform, preset: CurrentPreset) -> Data {
+        Data(Self.prefix + [platform.platformByte, preset.param] + Self.suffix)
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -191,6 +274,7 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
         selectedCharID = nil
         statusText = "未连接"
         currentAmpText = "--"
+        currentSpeedText = "--"
         log("已断开连接")
     }
 
@@ -263,7 +347,7 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
         }
     }
 
-    func sendPreset(_ preset: Preset) {
+    func send(platform: VoltagePlatform, preset: CurrentPreset) {
         guard let peripheral = connectedPeripheral,
               let selectedID = selectedCharID,
               let info = writeChars.first(where: { $0.id == selectedID }) else {
@@ -271,30 +355,40 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
             return
         }
 
-        let data = buildCommand(param: preset.param)
-        let type: CBCharacteristicWriteType =
-            (useWithoutResponse && info.canWriteWithoutResponse) ? .withoutResponse : .withResponse
+        let data = buildCommand(platform: platform, preset: preset)
+
+        let type: CBCharacteristicWriteType
+        if useWithoutResponse && info.canWriteWithoutResponse {
+            type = .withoutResponse
+        } else if info.canWriteWithResponse {
+            type = .withResponse
+        } else {
+            type = .withoutResponse
+        }
 
         peripheral.writeValue(data, for: info.characteristic, type: type)
-        currentAmpText = preset.amp == 0 ? "默认" : "\(preset.amp)A"
-        log("TX [\(preset.title)] \(hexString(data))")
+
+        currentAmpText = preset.isDefault ? "默认" : "\(preset.amp)A"
+        currentSpeedText = preset.speed == "—" ? "—" : "\(preset.speed) km/h"
+
+        log("TX [\(platform.rawValue) · \(preset.ampText) · \(preset.speedDisplay)] \(hexString(data))")
     }
 }
 
-// MARK: - 主题色
+// MARK: - 主题
 private enum Theme {
-    static let bgTop = Color(red: 0.03, green: 0.04, blue: 0.07)
-    static let bgMid = Color(red: 0.05, green: 0.07, blue: 0.12)
+    static let bgTop = Color(red: 0.025, green: 0.035, blue: 0.06)
+    static let bgMid = Color(red: 0.045, green: 0.06, blue: 0.11)
     static let card = Color.white.opacity(0.055)
     static let cardBorder = Color.white.opacity(0.09)
     static let cyan = Color(red: 0.0, green: 0.88, blue: 1.0)
-    static let blue = Color(red: 0.10, green: 0.45, blue: 1.0)
+    static let blue = Color(red: 0.12, green: 0.46, blue: 1.0)
     static let green = Color(red: 0.15, green: 0.90, blue: 0.55)
     static let orange = Color(red: 1.0, green: 0.58, blue: 0.15)
     static let red = Color(red: 1.0, green: 0.23, blue: 0.28)
 }
 
-// MARK: - 主框架（底部双页面：调参 / 设置）
+// MARK: - 主框架
 struct ContentView: View {
     @StateObject private var ble = BluetoothManager()
 
@@ -302,7 +396,7 @@ struct ContentView: View {
         TabView {
             TuneView(ble: ble)
                 .tabItem {
-                    Label("调参", systemImage: "bolt.car.fill")
+                    Label("调参", systemImage: "bolt.fill")
                 }
 
             SettingsView(ble: ble)
@@ -315,10 +409,11 @@ struct ContentView: View {
     }
 }
 
-// MARK: - 调参主页
+// MARK: - 调参页
 struct TuneView: View {
     @ObservedObject var ble: BluetoothManager
-    @State private var pending: Preset?
+    @State private var selectedPlatform: VoltagePlatform = .v72
+    @State private var pending: PendingCommand?
     @State private var showDevices = false
 
     var body: some View {
@@ -330,6 +425,7 @@ struct TuneView: View {
                     headerBar
                     mainDashboard
                     devicePanel
+                    platformSelector
                     presetSection
                     safetyFooter
                 }
@@ -338,14 +434,14 @@ struct TuneView: View {
                 .padding(.bottom, 28)
             }
         }
-        .alert(item: $pending) { p in
+        .alert(item: $pending) { item in
             Alert(
                 title: Text("确认写入参数"),
                 message: Text(
-                    "车型：极核\n电压平台：72V\n目标档位：\(p.title)\n指令：\(ble.hexString(ble.buildCommand(param: p.param)))\n\n请确认车辆支持该参数。"
+                    "品牌：极核\n电压平台：\(item.platform.rawValue)\n限制电流：\(item.preset.ampText)\n\(item.preset.speedDisplay)\n指令：\(ble.hexString(ble.buildCommand(platform: item.platform, preset: item.preset)))\n\n请确认车辆硬件支持该参数。"
                 ),
                 primaryButton: .default(Text("确认发送")) {
-                    ble.sendPreset(p)
+                    ble.send(platform: item.platform, preset: item.preset)
                 },
                 secondaryButton: .cancel(Text("取消"))
             )
@@ -362,16 +458,17 @@ struct TuneView: View {
             .ignoresSafeArea()
 
             Circle()
-                .fill(Theme.cyan.opacity(0.12))
-                .frame(width: 320, height: 320)
-                .blur(radius: 90)
-                .offset(x: -120, y: -240)
+                .fill(selectedPlatform.accent.opacity(0.14))
+                .frame(width: 340, height: 340)
+                .blur(radius: 100)
+                .offset(x: -130, y: -250)
+                .animation(.easeInOut(duration: 0.35), value: selectedPlatform)
 
             Circle()
-                .fill(Theme.blue.opacity(0.12))
-                .frame(width: 280, height: 280)
-                .blur(radius: 90)
-                .offset(x: 140, y: 260)
+                .fill(Theme.blue.opacity(0.10))
+                .frame(width: 300, height: 300)
+                .blur(radius: 100)
+                .offset(x: 150, y: 280)
         }
     }
 
@@ -379,14 +476,14 @@ struct TuneView: View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Image(systemName: "hexagon.fill")
-                        .foregroundColor(Theme.cyan)
-                        .font(.system(size: 20))
+                    Image(systemName: "bolt.fill")
+                        .foregroundColor(selectedPlatform.accent)
+                        .font(.system(size: 19, weight: .bold))
                     Text("极核")
                         .font(.system(size: 28, weight: .black, design: .rounded))
                         .foregroundColor(.white)
                 }
-                Text("72V 智能蓝牙调参系统")
+                Text("多电压平台 · 蓝牙智能调参")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.48))
             }
@@ -406,9 +503,7 @@ struct TuneView: View {
             .padding(.vertical, 6)
             .background(Color.white.opacity(0.08))
             .clipShape(Capsule())
-            .overlay(
-                Capsule().stroke(Color.white.opacity(0.1), lineWidth: 1)
-            )
+            .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 1))
         }
         .padding(.top, 4)
     }
@@ -417,16 +512,16 @@ struct TuneView: View {
         VStack(spacing: 16) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("电压平台")
+                    Text("当前电压平台")
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.5))
                     HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text("72")
+                        Text("\(selectedPlatform.voltage)")
                             .font(.system(size: 44, weight: .black, design: .rounded))
-                            .foregroundColor(Theme.cyan)
+                            .foregroundColor(selectedPlatform.accent)
                         Text("V")
                             .font(.system(size: 20, weight: .bold, design: .rounded))
-                            .foregroundColor(Theme.cyan.opacity(0.8))
+                            .foregroundColor(selectedPlatform.accent.opacity(0.8))
                     }
                 }
 
@@ -434,17 +529,20 @@ struct TuneView: View {
 
                 Rectangle()
                     .fill(Color.white.opacity(0.1))
-                    .frame(width: 1, height: 54)
+                    .frame(width: 1, height: 58)
 
                 Spacer()
 
-                VStack(alignment: .trailing, spacing: 6) {
-                    Text("当前限制电流")
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("已写入限制电流")
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.5))
                     Text(ble.currentAmpText)
-                        .font(.system(size: 42, weight: .black, design: .rounded))
+                        .font(.system(size: 40, weight: .black, design: .rounded))
                         .foregroundColor(.white)
+                    Text(ble.currentSpeedText == "--" ? "表显 --" : "表显 \(ble.currentSpeedText)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(selectedPlatform.accent.opacity(0.9))
                 }
             }
             .padding(.horizontal, 4)
@@ -467,7 +565,7 @@ struct TuneView: View {
                     .padding(.vertical, 13)
                     .background(
                         LinearGradient(
-                            colors: [Theme.cyan, Theme.blue],
+                            colors: [selectedPlatform.accent, Theme.blue],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
@@ -500,17 +598,12 @@ struct TuneView: View {
         .background(
             RoundedRectangle(cornerRadius: 24)
                 .fill(Theme.card)
-                .background(
-                    RoundedRectangle(cornerRadius: 24)
-                        .fill(Color.black.opacity(0.25))
-                        .blur(radius: 10)
-                )
         )
         .overlay(
             RoundedRectangle(cornerRadius: 24)
                 .stroke(
                     LinearGradient(
-                        colors: [Theme.cyan.opacity(0.35), Color.white.opacity(0.06)],
+                        colors: [selectedPlatform.accent.opacity(0.42), Color.white.opacity(0.06)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
@@ -529,8 +622,7 @@ struct TuneView: View {
                         .foregroundColor(.white.opacity(0.75))
                     Spacer()
                     if ble.isScanning {
-                        ProgressView()
-                            .scaleEffect(0.8)
+                        ProgressView().scaleEffect(0.8)
                     }
                 }
 
@@ -559,7 +651,7 @@ struct TuneView: View {
                                     Spacer()
                                     Text("\(d.rssi) dBm")
                                         .font(.caption2)
-                                        .foregroundColor(Theme.cyan.opacity(0.85))
+                                        .foregroundColor(selectedPlatform.accent.opacity(0.85))
                                 }
                                 .padding(12)
                                 .background(Color.white.opacity(0.05))
@@ -575,14 +667,73 @@ struct TuneView: View {
         }
     }
 
+    private var platformSelector: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("电压平台切换")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(.white.opacity(0.85))
+                Spacer()
+                Text("48V / 60V / 72V")
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.4))
+            }
+
+            HStack(spacing: 9) {
+                ForEach(VoltagePlatform.allCases) { p in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            selectedPlatform = p
+                        }
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text(p.rawValue)
+                                .font(.system(size: 17, weight: .heavy, design: .rounded))
+                            Text("50–120A")
+                                .font(.system(size: 9, weight: .semibold))
+                                .opacity(0.65)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(
+                            selectedPlatform == p
+                                ? p.gradient
+                                : LinearGradient(
+                                    colors: [Color.white.opacity(0.07), Color.white.opacity(0.035)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                        )
+                        .foregroundColor(selectedPlatform == p ? Color.black : Color.white.opacity(0.8))
+                        .cornerRadius(13)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13)
+                                .stroke(
+                                    selectedPlatform == p
+                                        ? Color.white.opacity(0.25)
+                                        : Color.white.opacity(0.08),
+                                    lineWidth: 1
+                                )
+                        )
+                        .shadow(
+                            color: selectedPlatform == p ? p.accent.opacity(0.35) : Color.clear,
+                            radius: 8,
+                            y: 4
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private var presetSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("72V 限流档位集合")
+                    Text("\(selectedPlatform.rawValue) 电流与表显速度")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(.white.opacity(0.85))
-                    Text("电压平台固定 72V · 点击卡片写入")
+                    Text("点击卡片写入 · 每个档位显示对应安数与表显车速")
                         .font(.caption2)
                         .foregroundColor(.white.opacity(0.42))
                 }
@@ -597,34 +748,52 @@ struct TuneView: View {
                 columns: [GridItem(.flexible(), spacing: 11), GridItem(.flexible(), spacing: 11)],
                 spacing: 11
             ) {
-                ForEach(BluetoothManager.presets) { p in
+                ForEach(selectedPlatform.presets) { p in
                     Button {
-                        pending = p
+                        pending = PendingCommand(platform: selectedPlatform, preset: p)
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text(p.amp == 0 ? "DEFAULT" : "72V")
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .foregroundColor(.white.opacity(0.65))
+                                Text(selectedPlatform.rawValue)
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.6))
                                 Spacer()
                                 Circle()
                                     .fill(cardAccent(p).opacity(0.9))
                                     .frame(width: 7, height: 7)
                             }
 
-                            Text(p.amp == 0 ? "出厂默认" : "\(p.amp)A")
-                                .font(.system(size: 24, weight: .black, design: .rounded))
+                            Text(p.ampText)
+                                .font(.system(size: 25, weight: .black, design: .rounded))
                                 .foregroundColor(.white)
 
-                            Text(p.amp == 0 ? "恢复原始状态" : "限制电流 \(p.amp)A")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(.white.opacity(0.55))
+                            Text(p.detailText)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundColor(.white.opacity(0.5))
+
+                            HStack(spacing: 4) {
+                                Image(systemName: "speedometer")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text(p.speedDisplay)
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                            }
+                            .foregroundColor(p.speed == "—" ? Color.white.opacity(0.45) : cardAccent(p))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.28))
+                            .cornerRadius(7)
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: 16)
-                                .fill(cardGradient(p))
+                                .fill(
+                                    LinearGradient(
+                                        colors: [cardAccent(p).opacity(0.18), Color.white.opacity(0.035)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 16)
@@ -641,36 +810,23 @@ struct TuneView: View {
     private var safetyFooter: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundColor(Theme.orange.opacity(0.8))
+                .foregroundColor(Theme.orange.opacity(0.85))
                 .font(.caption)
-            Text("大电流参数可能影响控制器与电池安全，请确认车辆硬件支持后再写入。")
+            Text("110A / 120A 为高电流档位且无表显数据，可能触发保护或断电，请谨慎使用。")
                 .font(.caption2)
-                .foregroundColor(.white.opacity(0.42))
+                .foregroundColor(.white.opacity(0.45))
         }
         .padding(.top, 4)
     }
 
-    private func cardAccent(_ p: Preset) -> Color {
-        if p.amp == 0 { return .gray }
+    private func cardAccent(_ p: CurrentPreset) -> Color {
+        if p.isDefault { return .gray }
         if p.amp >= 110 { return Theme.red }
-        if p.amp >= 90 { return Theme.orange }
-        return Theme.cyan
-    }
-
-    private func cardGradient(_ p: Preset) -> LinearGradient {
-        let base = cardAccent(p)
-        return LinearGradient(
-            colors: [
-                base.opacity(0.18),
-                Color.white.opacity(0.04)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+        return selectedPlatform.accent
     }
 }
 
-// MARK: - 设置页（包含日志、高级蓝牙选项）
+// MARK: - 设置页
 struct SettingsView: View {
     @ObservedObject var ble: BluetoothManager
 
@@ -690,7 +846,7 @@ struct SettingsView: View {
                         .foregroundColor(.white)
                         .padding(.top, 6)
 
-                    // 蓝牙高级设置
+                    // 蓝牙参数
                     VStack(alignment: .leading, spacing: 12) {
                         Label("蓝牙连接参数", systemImage: "antenna.radiowaves.left.and.right")
                             .font(.system(size: 14, weight: .bold))
@@ -731,7 +887,7 @@ struct SettingsView: View {
                     .background(RoundedRectangle(cornerRadius: 18).fill(Theme.card))
                     .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.cardBorder, lineWidth: 1))
 
-                    // 运行日志
+                    // 日志
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Label("运行日志", systemImage: "terminal.fill")
@@ -751,7 +907,7 @@ struct SettingsView: View {
                                     .font(.system(size: 12, design: .monospaced))
                                     .foregroundColor(.white.opacity(0.32))
                             } else {
-                                ForEach(Array(ble.logs.prefix(40).enumerated()), id: \.offset) { _, line in
+                                ForEach(Array(ble.logs.prefix(50).enumerated()), id: \.offset) { _, line in
                                     Text(line)
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundColor(Theme.green.opacity(0.9))
@@ -760,7 +916,7 @@ struct SettingsView: View {
                             }
                         }
                         .padding(12)
-                        .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
                         .background(Color.black.opacity(0.55))
                         .cornerRadius(12)
                         .overlay(
@@ -774,12 +930,13 @@ struct SettingsView: View {
 
                     // 说明
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("协议说明", systemImage: "info.circle.fill")
+                        Label("平台与指令说明", systemImage: "info.circle.fill")
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(.white.opacity(0.7))
-                        Text("72V 平台固定前缀 6AA5007057457776656E03，帧尾 39，中间参数字节对应 40A～120A 及出厂默认。")
+                            .foregroundColor(.white.opacity(0.75))
+
+                        Text("支持 48V / 60V / 72V 三个电压平台，每个平台包含 50A～120A 及出厂默认状态。\n\n指令结构：固定前缀 6AA5007057457776656E + 平台字节（01/02/03）+ 电流参数字节 + 固定尾 39。\n\n110A / 120A 在资料中无表显车速数据，界面显示为“表显 —”。")
                             .font(.caption2)
-                            .foregroundColor(.white.opacity(0.45))
+                            .foregroundColor(.white.opacity(0.48))
                             .lineSpacing(3)
                     }
                     .padding(16)
