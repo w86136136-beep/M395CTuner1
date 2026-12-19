@@ -143,7 +143,6 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
     ]
     static let suffix: [UInt8] = [0x39]
 
-    // 只保留 CFMOTO / ZEEHO 前缀的设备
     private let allowedPrefixes = ["CFMOTO", "ZEEHO"]
 
     override init() {
@@ -196,7 +195,7 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
         devices.removeAll()
         isScanning = true
         statusText = "扫描中"
-        log("开始扫描（仅显示 CFMOTO / ZEEHO）...")
+        log("开始扫描极核车辆...")
         central.scanForPeripherals(withServices: nil, options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false
         ])
@@ -242,7 +241,6 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
         let name = !pName.isEmpty ? pName : advName
         let upperName = name.uppercased()
 
-        // 过滤：只保留 CFMOTO / ZEEHO 开头
         guard allowedPrefixes.contains(where: { upperName.hasPrefix($0) }) else {
             return
         }
@@ -261,7 +259,7 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
                     rssi: rssi
                 )
             )
-            log("发现设备: \(name)  RSSI \(rssi)")
+            log("发现极核车辆: \(name)  RSSI \(rssi)")
         }
     }
 
@@ -270,7 +268,7 @@ final class BluetoothManager: NSObject, ObservableObject, CBCentralManagerDelega
         writeChars.removeAll()
         selectedCharID = nil
         statusText = "已连接"
-        log("已连接: \(peripheral.name ?? "极核设备")")
+        log("已连接: \(peripheral.name ?? "极核车辆")")
         peripheral.discoverServices(nil)
     }
 
@@ -444,18 +442,37 @@ struct TuneView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 28)
             }
-        }
-        .alert(item: $pending) { item in
-            Alert(
-                title: Text("确认写入参数"),
-                message: Text(
-                    "品牌：极核\n电压平台：\(item.platform.rawValue)\n限制电流：\(item.preset.ampText)\n\(item.preset.speedDisplay)\n指令：\(ble.hexString(ble.buildCommand(platform: item.platform, preset: item.preset)))\n\n请确认车辆硬件支持该参数。"
-                ),
-                primaryButton: .default(Text("确认发送")) {
-                    ble.send(platform: item.platform, preset: item.preset)
-                },
-                secondaryButton: .cancel(Text("取消"))
-            )
+            .blur(radius: pending != nil ? 3 : 0)
+            .disabled(pending != nil)
+
+            if let item = pending {
+                Color.black.opacity(0.66)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            pending = nil
+                        }
+                    }
+                    .transition(.opacity)
+
+                ConfirmWriteDialog(
+                    item: item,
+                    hex: ble.hexString(ble.buildCommand(platform: item.platform, preset: item.preset)),
+                    onCancel: {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            pending = nil
+                        }
+                    },
+                    onConfirm: {
+                        ble.send(platform: item.platform, preset: item.preset)
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            pending = nil
+                        }
+                    }
+                )
+                .padding(.horizontal, 22)
+                .transition(.scale(scale: 0.92).combined(with: .opacity))
+            }
         }
     }
 
@@ -494,7 +511,7 @@ struct TuneView: View {
                         .font(.system(size: 28, weight: .black, design: .rounded))
                         .foregroundColor(.white)
                 }
-                Text("CFMOTO / ZEEHO · 蓝牙智能调参")
+                Text("多电压平台 · 蓝牙智能调参")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.48))
             }
@@ -569,7 +586,7 @@ struct TuneView: View {
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: ble.isScanning ? "dot.radiowaves.left.and.right" : "magnifyingglass")
-                        Text(ble.isScanning ? "正在扫描..." : "扫描 CFMOTO / ZEEHO")
+                        Text(ble.isScanning ? "正在扫描极核..." : "扫描极核车辆")
                             .fontWeight(.semibold)
                     }
                     .frame(maxWidth: .infinity)
@@ -628,7 +645,7 @@ struct TuneView: View {
         if !ble.isConnected && showDevices {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("附近设备（仅 CFMOTO / ZEEHO）")
+                    Text("附近极核车辆")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(.white.opacity(0.75))
                     Spacer()
@@ -638,7 +655,7 @@ struct TuneView: View {
                 }
 
                 if ble.devices.isEmpty {
-                    Text("正在搜索 CFMOTO / ZEEHO 设备，请靠近车辆后稍等...")
+                    Text("正在搜索极核车辆，请靠近车辆后稍等...")
                         .font(.footnote)
                         .foregroundColor(.white.opacity(0.45))
                         .padding(.vertical, 8)
@@ -761,7 +778,9 @@ struct TuneView: View {
             ) {
                 ForEach(selectedPlatform.presets) { p in
                     Button {
-                        pending = PendingCommand(platform: selectedPlatform, preset: p)
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                            pending = PendingCommand(platform: selectedPlatform, preset: p)
+                        }
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -834,6 +853,161 @@ struct TuneView: View {
         if p.isDefault { return .gray }
         if p.amp >= 110 { return Theme.red }
         return selectedPlatform.accent
+    }
+}
+
+// MARK: - 高级确认弹窗
+private struct ConfirmWriteDialog: View {
+    let item: PendingCommand
+    let hex: String
+    let onCancel: () -> Void
+    let onConfirm: () -> Void
+
+    private var accent: Color { item.platform.accent }
+
+    var body: some View {
+        VStack(spacing: 17) {
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(accent.opacity(0.18))
+                        .frame(width: 54, height: 54)
+                    Circle()
+                        .stroke(accent.opacity(0.4), lineWidth: 1)
+                        .frame(width: 54, height: 54)
+                    Image(systemName: "bolt.shield.fill")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(accent)
+                }
+                Text("确认写入参数")
+                    .font(.system(size: 20, weight: .heavy, design: .rounded))
+                    .foregroundColor(.white)
+                Text("极核 · 蓝牙智能调参终端")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white.opacity(0.48))
+            }
+
+            HStack(spacing: 9) {
+                metricBox(title: "电压平台", value: item.platform.rawValue, tint: accent)
+                metricBox(title: "限制电流", value: item.preset.ampText, tint: .white)
+                metricBox(
+                    title: "表显车速",
+                    value: item.preset.speed == "—" ? "—" : "\(item.preset.speed) km/h",
+                    tint: accent
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("蓝牙设置指令 (HEX)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.45))
+                Text(hex)
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundColor(accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.62)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.black.opacity(0.45))
+                    .cornerRadius(10)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(accent.opacity(0.25), lineWidth: 1)
+                    )
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundColor(item.preset.amp >= 110 ? Theme.red : Theme.orange)
+                Text(
+                    item.preset.amp >= 110
+                    ? "高电流档位，可能导致保护或断电，请谨慎写入"
+                    : "请确认车辆硬件与电池支持该参数"
+                )
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white.opacity(0.58))
+                .multilineTextAlignment(.leading)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.04))
+            .cornerRadius(10)
+
+            HStack(spacing: 10) {
+                Button(action: onCancel) {
+                    Text("取消")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.75))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(Color.white.opacity(0.08))
+                        .cornerRadius(13)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13)
+                                .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                        )
+                }
+
+                Button(action: onConfirm) {
+                    Text("确认发送")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(
+                            LinearGradient(
+                                colors: [accent, accent.opacity(0.75)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .cornerRadius(13)
+                        .shadow(color: accent.opacity(0.35), radius: 8, y: 4)
+                }
+            }
+        }
+        .padding(20)
+        .background(
+            RoundedRectangle(cornerRadius: 26)
+                .fill(Color(red: 0.07, green: 0.085, blue: 0.13))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 26)
+                .stroke(
+                    LinearGradient(
+                        colors: [accent.opacity(0.65), Color.white.opacity(0.1), Color.white.opacity(0.04)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.2
+                )
+        )
+        .shadow(color: Color.black.opacity(0.6), radius: 24, x: 0, y: 12)
+        .shadow(color: accent.opacity(0.16), radius: 18, x: 0, y: 0)
+    }
+
+    private func metricBox(title: String, value: String, tint: Color) -> some View {
+        VStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.45))
+            Text(value)
+                .font(.system(size: 15, weight: .heavy, design: .rounded))
+                .foregroundColor(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(Color.white.opacity(0.045))
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+        )
     }
 }
 
@@ -942,7 +1116,7 @@ struct SettingsView: View {
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(.white.opacity(0.75))
 
-                        Text("仅显示 CFMOTO / ZEEHO 前缀的蓝牙设备。\n支持 48V / 60V / 72V 三个电压平台，每个平台包含 50A～120A 及出厂默认状态。\n\n指令结构：固定前缀 6AA5007057457776656E + 平台字节（01/02/03）+ 电流参数字节 + 固定尾 39。")
+                        Text("仅搜索 CFMOTO / ZEEHO 前缀的极核车辆。\n支持 48V / 60V / 72V 三个电压平台，每个平台包含 50A～120A 及出厂默认状态。\n\n指令结构：固定前缀 6AA5007057457776656E + 平台字节（01/02/03）+ 电流参数字节 + 固定尾 39。")
                             .font(.caption2)
                             .foregroundColor(.white.opacity(0.48))
                             .lineSpacing(3)
